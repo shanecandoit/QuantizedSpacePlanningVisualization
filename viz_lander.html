@@ -151,18 +151,37 @@
         // --- Data Processing & UI Population ---
         function handleFiles(event) {
             const files = Array.from(event.target.files);
+            if (files.length === 0) return;
+
             const promises = files.map(file => file.text().then(JSON.parse));
 
             Promise.all(promises).then(results => {
-                loadedEpisodes = results.map((data, i) => ({ name: files[i].name, data: data }));
+                const existingNames = new Set(loadedEpisodes.map(ep => ep.name));
+                const newEpisodes = results
+                    .map((data, i) => ({ name: files[i].name, data: data }))
+                    .filter(ep => !existingNames.has(ep.name));
+
+                if (newEpisodes.length === 0) {
+                    alert("The selected file(s) have already been loaded.");
+                    fileInput.value = '';
+                    return;
+                }
+
+                loadedEpisodes.push(...newEpisodes);
                 
+                // Reset and redraw everything with the combined data
                 if (processData()) {
-                    populatePairSelector();
+                    // Only repopulate selectors if it's the first load
+                    if (pairSelector.options.length === 0) {
+                        populatePairSelector();
+                        populateThumbnailGrid();
+                    }
                     populateEpisodeList();
-                    populateThumbnailGrid();
+                    drawMainVisualization();
                     drawAllThumbnails();
                     startCarousel();
                 }
+                fileInput.value = ''; // Clear the file input
             });
         }
 
