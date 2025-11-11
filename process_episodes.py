@@ -6,8 +6,6 @@ import torch.nn as nn
 
 # --- User Configuration ---
 # TODO: Replace this with your actual model architecture
-# This is a placeholder network. The state size is 8 for LunarLander.
-# The output size is 4, corresponding to the 4 possible actions.
 class QNetwork(nn.Module):
     def __init__(self):
         super(QNetwork, self).__init__()
@@ -34,45 +32,39 @@ def load_model(path):
     """
     model = QNetwork()
     if os.path.exists(path):
-        # Load the saved state dictionary into the model
-        # Use `map_location` if you're loading a GPU-trained model on a CPU
         model.load_state_dict(torch.load(path, map_location=torch.device('cpu')))
         print(f"Successfully loaded model from {path}")
     else:
         print(f"Warning: Model file not found at {path}.")
-        print("A new, untrained model will be used for value calculation.")
-        # Create the directory if it doesn't exist, to hint to the user
         os.makedirs(os.path.dirname(path), exist_ok=True)
         torch.save(model.state_dict(), path)
-        print(f"Saved a new placeholder model to {path}")
+        print(f"A new, untrained placeholder model was saved to {path}")
         
-    model.eval()  # Set the model to evaluation mode
+    model.eval()
     return model
 
 def process_episodes(model):
     """
-    Loads episodes, calculates state values, and saves augmented copies.
+    Loads episodes, calculates state values, and saves augmented copies
+    with reward, total_score, and a 'won' flag.
     """
     if not os.path.isdir(INPUT_EPISODES_DIR):
         print(f"Error: Input directory '{INPUT_EPISODES_DIR}' not found.")
         return
 
-    # Ensure the output directory exists
     os.makedirs(OUTPUT_EPISODES_DIR, exist_ok=True)
     print(f"Output will be saved to '{OUTPUT_EPISODES_DIR}'")
 
-    # Get all episode filenames
     try:
         all_episode_files = [f for f in os.listdir(INPUT_EPISODES_DIR) if f.endswith('.json')]
     except FileNotFoundError:
-        print(f"Error: Could not list files in '{INPUT_EPISODES_DIR}'. Does it exist?")
+        print(f"Error: Could not list files in '{INPUT_EPISODES_DIR}'.")
         return
         
     if not all_episode_files:
         print(f"No .json files found in '{INPUT_EPISODES_DIR}'.")
         return
 
-    # Select a random subset of episodes
     num_to_process = min(NUM_EPISODES_TO_PROCESS, len(all_episode_files))
     episodes_to_process = random.sample(all_episode_files, num_to_process)
     print(f"Randomly selected {len(episodes_to_process)} episodes to process...")
@@ -90,38 +82,68 @@ def process_episodes(model):
                 print(f"    Warning: Could not decode JSON from '{filename}'. Skipping.")
                 continue
 
+        # --- Data Extraction Logic ---
+        # TODO: Adjust this logic if your source JSON format is different.
+        # Assumes source format is either:
+        # 1. [ { "state": [], "reward": N, "done": bool }, ... ]
+        # 2. { "total_score": N, "steps": [ { "state": [], "reward": N, "done": bool } ] }
+
+        episode_steps = []
+        total_score = None
+
+        if isinstance(episode_data, list):
+            # Case 1: JSON is a list of steps directly
+            episode_steps = episode_data
+            # Calculate total_score from rewards if not explicitly provided
+            total_score = sum(step.get('reward', 0) for step in episode_steps)
+        elif isinstance(episode_data, dict):
+            # Case 2: JSON is a dict with 'steps' and 'total_score'
+            episode_steps = episode_data.get('steps', [])
+            total_score = episode_data.get('total_score')
+            if total_score is None:
+                total_score = sum(step.get('reward', 0) for step in episode_steps)
+        else:
+            print(f"    Warning: Unexpected top-level JSON format in '{filename}'. Skipping.")
+            continue
+
+        if not episode_steps:
+            print(f"    Warning: No steps found in '{filename}'. Skipping.")
+            continue
+        # ---
+
         augmented_episode = []
-        # The data can be a list of dicts, or a dict with a 'states' key
-        steps = episode_data if isinstance(episode_data, list) else episode_data.get('states', [])
+        for i, step in enumerate(episode_steps):
+            state_list = step.get('state')
+            if state_list is None:
+                continue
 
-        for step in steps:
-            # Handle both list-of-lists and list-of-dicts formats
-            if isinstance(step, dict) and 'state' in step:
-                state_list = step['state']
-            elif isinstance(step, list):
-                state_list = step
-            else:
-                continue # Skip malformed steps
-
-            # Calculate state value
+            # Calculate state value from the model
             with torch.no_grad():
                 state_tensor = torch.FloatTensor(state_list).unsqueeze(0)
                 q_values = model(state_tensor)
                 state_value = q_values.max(1)[0].item()
 
-            # Create augmented data point
-            new_step = step.copy() if isinstance(step, dict) else {'state': step}
-            new_step['value'] = state_value
+            new_step = {
+                'state': state_list,
+                'reward': step.get('reward', 0),
+                'value': state_value,
+                'total_score': total_score
+            }
+
+            # If this is the last step and it's 'done', determine win/loss
+            is_last_step = (i == len(episode_steps) - 1)
+            if is_last_step and step.get('done', False):
+                # TODO: Adjust this condition if your win/loss criteria is different.
+                # Assumes a "win" is a final reward > 50 (e.g., +100 for landing).
+                new_step['won'] = 1 if new_step['reward'] > 50 else 0
+            
             augmented_episode.append(new_step)
 
-        # Save the new file
         with open(output_filepath, 'w') as f:
             json.dump(augmented_episode, f, indent=2)
 
     print("\nProcessing complete.")
 
 if __name__ == '__main__':
-    # Load the agent's model
     q_model = load_model(MODEL_PATH)
-    # Process the episodes
     process_episodes(q_model)
