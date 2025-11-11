@@ -241,14 +241,13 @@
 
                 if (currentTime - lastFrameTime >= stepInterval) {
                     if (currentStep >= episode.data.length - 1) {
-                        pause();
-                        currentStep = episode.data.length - 1;
+                        currentStep = 0; // Loop back to the start
                     } else {
                         currentStep++;
                     }
                     updateScrubber();
                     drawMainVisualization();
-                    drawAllThumbnails();
+                    updateActiveThumbnail(); // Only update the active thumbnail
                     lastFrameTime = currentTime; // Update lastFrameTime only when a step is advanced
                 }
                 animationFrameId = requestAnimationFrame(animateStep);
@@ -268,6 +267,14 @@
                 pause();
             } else {
                 play();
+            }
+        }
+
+        function updateActiveThumbnail() {
+            const pairKey = pairSelector.value;
+            const activeThumbnailCanvas = thumbnailGrid.querySelector(`canvas[data-pair-key="${pairKey}"]`);
+            if (activeThumbnailCanvas) {
+                drawGridOnCanvas(activeThumbnailCanvas, pairKey, false);
             }
         }
 
@@ -330,6 +337,8 @@
         function handleFiles(event) {
             const files = Array.from(event.target.files);
             if (files.length === 0) return;
+            pause();
+            selectedEpisodeIndex = -1; // Reset selection
 
             const promises = files.map(file => file.text().then(JSON.parse));
 
@@ -435,27 +444,32 @@
 
         function populateEpisodeList() {
             episodeListDiv.innerHTML = '';
-            loadedEpisodes.forEach((ep, index) => {
-                const item = document.createElement('div');
-                item.className = 'episode-item';
-                item.textContent = ep.name;
-                item.title = ep.name;
-                item.addEventListener('click', () => {
-                    pause();
-                    selectedEpisodeIndex = index;
-                    currentStep = 0;
-                    const maxSteps = ep.data.length > 0 ? ep.data.length - 1 : 0;
-                    trajectoryScrubber.max = maxSteps;
-                    updateScrubber();
+            
+            const itemsHtml = loadedEpisodes.map((ep, index) => {
+                return `<div class="episode-item" title="${ep.name}" data-index="${index}">${ep.name}</div>`;
+            }).join('');
+            episodeListDiv.innerHTML = itemsHtml;
 
-                    document.querySelectorAll('#episodeList .episode-item').forEach(el => el.classList.remove('active'));
-                    item.classList.add('active');
-                    
-                    displayEpisodeStatus(ep);
-                    drawMainVisualization();
-                    drawAllThumbnails();
-                });
-                episodeListDiv.appendChild(item);
+            episodeListDiv.addEventListener('click', (event) => {
+                const item = event.target.closest('.episode-item');
+                if (!item || !item.dataset.index) return;
+
+                const index = parseInt(item.dataset.index, 10);
+                const ep = loadedEpisodes[index];
+
+                pause();
+                selectedEpisodeIndex = index;
+                currentStep = 0;
+                const maxSteps = ep.data.length > 0 ? ep.data.length - 1 : 0;
+                trajectoryScrubber.max = maxSteps;
+                updateScrubber();
+
+                document.querySelectorAll('#episodeList .episode-item').forEach(el => el.classList.remove('active'));
+                item.classList.add('active');
+                
+                displayEpisodeStatus(ep);
+                drawMainVisualization();
+                drawAllThumbnails();
             });
 
             if (loadedEpisodes.length > 0 && selectedEpisodeIndex === -1) {
