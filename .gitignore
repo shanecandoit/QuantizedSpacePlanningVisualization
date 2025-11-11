@@ -1,2 +1,5 @@
 episodes/*.json
 models/*.pt
+
+*.pyc
+__pycache__/
