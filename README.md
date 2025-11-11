@@ -63,6 +63,24 @@ The visualizer requires specific JSON files that contain state, value, and rewar
   - Click any thumbnail in the grid at the bottom to load it into the main view.
 - **Carousel:** The main plot will cycle automatically. Hover over it to pause, or click a thumbnail/dropdown item to stop it permanently.
 
+## Compare Episodes
+
+The visualizer includes a "Compare Episodes" feature that helps you inspect and compare multiple episodes side-by-side on the same set of state-pair plots.
+
+- Load two or more processed episode JSON files using the "Choose Files" button.
+- Select the episodes you want to compare from the "Loaded Episodes" list. The UI will overlay the episode trajectories and start/end markers for each selected episode on all plots.
+- Use the legend and color cues in the left panel to distinguish episodes and their win/loss status.
+
+Screenshot (example):
+
+![Compare Episodes screenshot](./images/compare_episodes_screenshot.png)
+
+Tips:
+
+- Loading many episodes at once can make plots busy; start with 2–5 episodes for clarity.
+- Use the main plot dropdown to focus on a specific variable-pair while the thumbnails still show the overview.
+- Files in `./episodes_vals/` are already processed and ready to load; if you only have raw `./episodes/` files, run `process_episodes.py` first (see above).
+
 ## File Structure
 
 ```
