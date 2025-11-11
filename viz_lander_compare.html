@@ -536,19 +536,36 @@
                 }
                 episodeStatusDiv.textContent = statusText;
             } else {
-                // Compare mode: show summary for A and B
-                playbackContainer.style.display = 'flex';
-                const a = (selectedEpisodeAIndex !== -1) ? loadedEpisodes[selectedEpisodeAIndex] : null;
-                const b = (selectedEpisodeBIndex !== -1) ? loadedEpisodes[selectedEpisodeBIndex] : null;
-                const makeHtml = (label, ep) => {
-                    if (!ep || !ep.data || ep.data.length === 0) return `<div style="padding:8px">${label}: No data</div>`;
-                    const last = ep.data[ep.data.length - 1];
-                    const score = last.total_score ? last.total_score.toFixed(2) : 'N/A';
-                    const result = (typeof last.won !== 'undefined') ? (last.won === 1 ? 'WIN' : 'LOSS') : 'N/A';
-                    const steps = ep.data.length;
-                    return `<div style="padding:8px"><strong>${label}</strong><div>Score: ${score}</div><div>Result: ${result}</div><div>Steps: ${steps}</div></div>`;
-                };
-                episodeStatusDiv.innerHTML = `<div style="display:flex; gap:20px; justify-content:center">${makeHtml('A', a)}${makeHtml('B', b)}</div>`;
+                // Compare mode: show summary for A and B (also update canvas labels A/B with score & result)
+                    playbackContainer.style.display = 'flex';
+                    const a = (selectedEpisodeAIndex !== -1) ? loadedEpisodes[selectedEpisodeAIndex] : null;
+                    const b = (selectedEpisodeBIndex !== -1) ? loadedEpisodes[selectedEpisodeBIndex] : null;
+                    const makeHtml = (label, ep) => {
+                        if (!ep || !ep.data || ep.data.length === 0) return `<div style="padding:8px">${label}: No data</div>`;
+                        const last = ep.data[ep.data.length - 1];
+                        const score = last.total_score ? last.total_score.toFixed(2) : 'N/A';
+                        const result = (typeof last.won !== 'undefined') ? (last.won === 1 ? 'WIN' : 'LOSS') : 'N/A';
+                        const steps = ep.data.length;
+                        return `<div style="padding:8px"><strong>${label}</strong><div>Score: ${score}</div><div>Result: ${result}</div><div>Steps: ${steps}</div></div>`;
+                    };
+                    episodeStatusDiv.innerHTML = `<div style="display:flex; gap:20px; justify-content:center">${makeHtml('A', a)}${makeHtml('B', b)}</div>`;
+                    // Also update the per-canvas A/B labels to include score & result for clarity
+                    if (a && a.data && a.data.length > 0) {
+                        const lastA = a.data[a.data.length - 1];
+                        const scoreA = lastA.total_score ? lastA.total_score.toFixed(2) : 'N/A';
+                        const resultA = (typeof lastA.won !== 'undefined') ? (lastA.won === 1 ? 'WIN' : 'LOSS') : 'N/A';
+                        epALabel.innerHTML = `A: ${a.name}<br>Score: ${scoreA} | ${resultA}`;
+                    } else {
+                        epALabel.innerHTML = `A: ${a ? a.name : '(none)'}<br>No data`;
+                    }
+                    if (b && b.data && b.data.length > 0) {
+                        const lastB = b.data[b.data.length - 1];
+                        const scoreB = lastB.total_score ? lastB.total_score.toFixed(2) : 'N/A';
+                        const resultB = (typeof lastB.won !== 'undefined') ? (lastB.won === 1 ? 'WIN' : 'LOSS') : 'N/A';
+                        epBLabel.innerHTML = `B: ${b.name}<br>Score: ${scoreB} | ${resultB}`;
+                    } else {
+                        epBLabel.innerHTML = `B: ${b ? b.name : '(none)'}<br>No data`;
+                    }
             }
         }
 
@@ -723,6 +740,9 @@
                 drawGridOnCanvas(visA, pairKey, true);
                 drawGridOnCanvas(visB, pairKey, true);
             }
+            // Update the episode status area to reflect current selection(s)
+            if (viewMode === 'single') displayEpisodeStatus(loadedEpisodes[selectedEpisodeIndex]);
+            else displayEpisodeStatus(null);
             const [dim1, dim2] = pairKey.split('-').map(Number);
             const margin = { top: 40, right: 40, bottom: 50, left: 60 };
             const drawWidth = mainCanvas.width - margin.left - margin.right;
