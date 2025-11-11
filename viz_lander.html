@@ -157,10 +157,9 @@
                 loadedEpisodes = results.map((data, i) => ({ name: files[i].name, data: data }));
                 
                 if (processData()) {
-                    populateEpisodeList();
                     populatePairSelector();
+                    populateEpisodeList();
                     populateThumbnailGrid();
-                    drawMainVisualization();
                     drawAllThumbnails();
                     startCarousel();
                 }
@@ -208,6 +207,32 @@
             return true;
         }
 
+        function displayEpisodeStatus(episode) {
+            episodeStatusDiv.innerHTML = '';
+            episodeStatusDiv.style.color = 'black'; // Reset color
+
+            if (!episode || !episode.data || episode.data.length === 0) {
+                episodeStatusDiv.textContent = 'No episode data.';
+                return;
+            }
+
+            const lastStep = episode.data[episode.data.length - 1];
+            let statusText = `Total Score: ${lastStep.total_score ? lastStep.total_score.toFixed(2) : 'N/A'}`;
+
+            if (typeof lastStep.won !== 'undefined') {
+                if (lastStep.won === 1) {
+                    statusText += ' | Result: WIN';
+                    episodeStatusDiv.style.color = 'green';
+                } else {
+                    statusText += ' | Result: LOSS';
+                    episodeStatusDiv.style.color = 'red';
+                }
+            } else {
+                statusText += ' | Result: N/A (no "won" flag)';
+            }
+            episodeStatusDiv.textContent = statusText;
+        }
+
         function populateEpisodeList() {
             episodeListDiv.innerHTML = '';
             loadedEpisodes.forEach((ep, index) => {
@@ -219,12 +244,24 @@
                     selectedEpisodeIndex = index;
                     document.querySelectorAll('#episodeList .episode-item').forEach(el => el.classList.remove('active'));
                     item.classList.add('active');
-                    displayEpisodeStatus(ep); // New call
+                    displayEpisodeStatus(ep);
                     drawMainVisualization();
                     drawAllThumbnails();
                 });
                 episodeListDiv.appendChild(item);
             });
+
+            // Automatically select the first episode if available
+            if (loadedEpisodes.length > 0) {
+                selectedEpisodeIndex = 0;
+                const firstEpisodeItem = episodeListDiv.querySelector('.episode-item');
+                if (firstEpisodeItem) {
+                    firstEpisodeItem.classList.add('active');
+                    displayEpisodeStatus(loadedEpisodes[0]);
+                    drawMainVisualization();
+                    drawAllThumbnails();
+                }
+            }
         }
 
         function populatePairSelector() {
