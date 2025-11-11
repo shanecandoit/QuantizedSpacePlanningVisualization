@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lunar Lander State Space Visualizer</title>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <style>
+        body {
+            font-family: sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        #controls {
+            margin-bottom: 10px;
+        }
+        #tooltip {
+            position: absolute;
+            background-color: rgba(0, 0, 0, 0.7);
+            color: white;
+            padding: 5px;
+            border-radius: 5px;
+            pointer-events: none;
+            display: none;
+        }
+        #thumbnailGrid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+            gap: 20px;
+            width: 90%;
+            max-width: 1200px;
+            margin-top: 30px;
+        }
+        .thumbnail-item {
+            text-align: center;
+            cursor: pointer;
+        }
+        .thumbnail-item h4 {
+            margin: 0 0 5px 0;
+            font-size: 12px;
+            font-weight: normal;
+        }
+        .thumbnail-item canvas {
+            border: 1px solid #ccc;
+        }
+        .thumbnail-item.active canvas {
+            border: 2px solid #007bff;
+        }
+    </style>
+</head>
+<body>
+    <h1>Lunar Lander State Space Visualizer</h1>
+    <div id="explainer" style="margin-bottom: 10px; text-align: center; max-width: 600px;">
+        <p>This tool visualizes Lunar Lander episodes. Load JSON files from the <code>episodes_vals</code> directory, then select a state variable pair. Cell color can show visit count or average state value. Hover for details.</p>
+    </div>
+    <div id="controls">
+        <input type="file" id="fileInput" multiple accept=".json">
+        <select id="pairSelector" style="margin-left: 10px;"></select>
+    </div>
+    <div id="visContainer" style="display: flex; align-items: center;">
+        <canvas id="visualization" width="500" height="500"></canvas>
+        <canvas id="legend" width="100" height="410" style="margin-left: 10px;"></canvas>
+    </div>
+    <div id="thumbnailGrid"></div>
+    <div id="tooltip"></div>
+
+    <script>
+        const fileInput = document.getElementById('fileInput');
+        const pairSelector = document.getElementById('pairSelector');
+        const modeSelector = document.getElementById('modeSelector');
+        const mainCanvas = document.getElementById('visualization');
+        const mainCtx = mainCanvas.getContext('2d');
+        const tooltip = document.getElementById('tooltip');
+        const thumbnailGrid = document.getElementById('thumbnailGrid');
+
+        const NUM_BUCKETS = 100;
+        const STATE_DIM = 8;
+        const stateNames = [
+            "Pos X", "Pos Y", "Vel X", "Vel Y",
+            "Angle", "Ang Vel", "Leg 1", "Leg 2"
+        ];
+
+        let episodes = [];
+        let bounds = Array(STATE_DIM).fill(null).map(() => ({ min: Infinity, max: -Infinity }));
+        let quantizedStatePairs = {};
+        let carouselInterval = null;
+
+        // --- Event Listeners ---
+        fileInput.addEventListener('change', handleFiles);
+        pairSelector.addEventListener('change', () => {
+            stopCarousel();
+            mainCanvas.removeEventListener('mouseleave', startCarousel);
+            drawMainVisualization();
+        });
+
+        // --- Carousel Logic ---
+        function startCarousel() {
+            if (carouselInterval) clearInterval(carouselInterval);
+            carouselInterval = setInterval(() => {
+                if (pairSelector.options.length === 0) {
+                    stopCarousel();
+                    return;
+                }
+                const currentIndex = pairSelector.selectedIndex;
+                const nextIndex = (currentIndex + 1) % pairSelector.options.length;
+                pairSelector.selectedIndex = nextIndex;
+                drawMainVisualization();
+            }, 2000);
+        }
+
+        function stopCarousel() {
+            clearInterval(carouselInterval);
+            carouselInterval = null;
+        }
+
+        mainCanvas.addEventListener('mouseenter', stopCarousel);
+        mainCanvas.addEventListener('mouseleave', startCarousel);
+
+        // --- Data Processing ---
+        function handleFiles(event) {
+            const files = event.target.files;
+            const promises = [];
+            for (const file of files) {
+                promises.push(file.text().then(JSON.parse));
+            }
+
+            Promise.all(promises).then(results => {
+                episodes = results;
+                if (processData()) {
+                    populatePairSelector();
+                    populateThumbnailGrid(); // New
+                    drawMainVisualization();
+                    drawAllThumbnails(); // New
+                    startCarousel();
+                }
+            });
+        }
+
+        function processData() {
+            bounds = Array(STATE_DIM).fill(null).map(() => ({ min: Infinity, max: -Infinity }));
+            quantizedStatePairs = {};
+            let allSteps = [];
+            for (const episodeData of episodes) {
+                if (Array.isArray(episodeData) && episodeData.length > 0 && typeof episodeData[0] === 'object' && episodeData[0] !== null && 'state' in episodeData[0] && 'value' in episodeData[0]) {
+                    allSteps.push(...episodeData);
+                } else {
+                    console.warn("A loaded file did not match the expected format {state:[], value:N} and was skipped.");
+                }
+            }
+            if (allSteps.length === 0) {
+                alert("No valid steps with state and value were loaded. Please check your JSON files.");
+                return false;
+            }
+            for (const step of allSteps) {
+                for (let i = 0; i < STATE_DIM; i++) {
+                    if (step.state[i] < bounds[i].min) bounds[i].min = step.state[i];
+                    if (step.state[i] > bounds[i].max) bounds[i].max = step.state[i];
+                }
+            }
+            for (let i = 0; i < STATE_DIM; i++) {
+                for (let j = i + 1; j < STATE_DIM; j++) {
+                    const key = `${i}-${j}`;
+                    quantizedStatePairs[key] = Array(NUM_BUCKETS).fill(null).map(() => Array(NUM_BUCKETS).fill(null).map(() => ({ count: 0, values: [] })));
+                }
+            }
+            for (const step of allSteps) {
+                const quantizedState = step.state.map((value, i) => {
+                    const range = bounds[i].max - bounds[i].min;
+                    const normalized = range > 0 ? (value - bounds[i].min) / range : 0;
+                    return Math.min(NUM_BUCKETS - 1, Math.floor(normalized * NUM_BUCKETS));
+                });
+                for (let i = 0; i < STATE_DIM; i++) {
+                    for (let j = i + 1; j < STATE_DIM; j++) {
+                        const key = `${i}-${j}`;
+                        const bucket1 = quantizedState[i];
+                        const bucket2 = quantizedState[j];
+                        if (!isNaN(bucket1) && !isNaN(bucket2)) {
+                            quantizedStatePairs[key][bucket1][bucket2].count++;
+                            quantizedStatePairs[key][bucket1][bucket2].values.push(step.value);
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
+        function populatePairSelector() {
+            pairSelector.innerHTML = '';
+            for (let i = 0; i < STATE_DIM; i++) {
+                for (let j = i + 1; j < STATE_DIM; j++) {
+                    const option = document.createElement('option');
+                    option.value = `${i}-${j}`;
+                    option.textContent = `${stateNames[i]} vs ${stateNames[j]}`;
+                    pairSelector.appendChild(option);
+                }
+            }
+        }
+
+        // --- Thumbnail Grid Logic ---
+        function populateThumbnailGrid() {
+            thumbnailGrid.innerHTML = '';
+            for (let i = 0; i < STATE_DIM; i++) {
+                for (let j = i + 1; j < STATE_DIM; j++) {
+                    const pairKey = `${i}-${j}`;
+                    const item = document.createElement('div');
+                    item.className = 'thumbnail-item';
+                    item.innerHTML = `<h4>${stateNames[i]} vs ${stateNames[j]}</h4>`;
+                    const canvas = document.createElement('canvas');
+                    canvas.width = 120;
+                    canvas.height = 120;
+                    canvas.dataset.pairKey = pairKey;
+                    item.appendChild(canvas);
+                    item.addEventListener('click', () => {
+                        pairSelector.value = pairKey;
+                        drawMainVisualization();
+                        stopCarousel();
+                        mainCanvas.removeEventListener('mouseleave', startCarousel);
+                    });
+                    thumbnailGrid.appendChild(item);
+                }
+            }
+        }
+
+        function drawAllThumbnails() {
+            const thumbnailCanvases = thumbnailGrid.querySelectorAll('canvas');
+            thumbnailCanvases.forEach(canvas => {
+                const pairKey = canvas.dataset.pairKey;
+                drawGridOnCanvas(canvas, pairKey, false);
+            });
+        }
+
+        // --- Drawing Logic ---
+        function drawMainVisualization() {
+            const pairKey = pairSelector.value;
+
+            // Update thumbnail highlighting
+            thumbnailGrid.querySelectorAll('.thumbnail-item').forEach(item => item.classList.remove('active'));
+            const activeThumbnail = thumbnailGrid.querySelector(`canvas[data-pair-key="${pairKey}"]`);
+            if (activeThumbnail) {
+                activeThumbnail.parentElement.classList.add('active');
+            }
+            
+            drawGridOnCanvas(mainCanvas, pairKey, true);
+
+            // Draw axes and legend for the main canvas only
+            const [dim1, dim2] = pairKey.split('-').map(Number);
+            const margin = { top: 40, right: 40, bottom: 50, left: 60 };
+            const drawWidth = mainCanvas.width - margin.left - margin.right;
+            const drawHeight = mainCanvas.height - margin.top - margin.bottom;
+
+            mainCtx.fillStyle = 'black';
+            mainCtx.textAlign = 'center';
+            mainCtx.textBaseline = 'middle';
+            mainCtx.font = '14px sans-serif';
+            mainCtx.fillText(stateNames[dim1], margin.left + drawWidth / 2, mainCanvas.height - 15);
+            mainCtx.save();
+            mainCtx.translate(20, margin.top + drawHeight / 2);
+            mainCtx.rotate(-Math.PI / 2);
+            mainCtx.fillText(stateNames[dim2], 0, 0);
+            mainCtx.restore();
+            mainCtx.font = '11px sans-serif';
+            mainCtx.textAlign = 'center';
+            mainCtx.fillText(bounds[dim1].min.toFixed(2), margin.left, margin.top + drawHeight + 15);
+            mainCtx.fillText(bounds[dim1].max.toFixed(2), margin.left + drawWidth, margin.top + drawHeight + 15);
+            mainCtx.textAlign = 'right';
+            mainCtx.textBaseline = 'middle';
+            mainCtx.fillText(bounds[dim2].min.toFixed(2), margin.left - 10, margin.top + drawHeight);
+            mainCtx.fillText(bounds[dim2].max.toFixed(2), margin.left - 10, margin.top);
+        }
+
+        function drawGridOnCanvas(canvas, pairKey, isMain) {
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            if (!pairKey || !quantizedStatePairs[pairKey]) return;
+            
+            const data = quantizedStatePairs[pairKey];
+            const margin = isMain ? { top: 40, right: 40, bottom: 50, left: 60 } : { top: 0, right: 0, bottom: 0, left: 0 };
+            const drawWidth = canvas.width - margin.left - margin.right;
+            const drawHeight = canvas.height - margin.top - margin.bottom;
+            const cellWidth = drawWidth / NUM_BUCKETS;
+            const cellHeight = drawHeight / NUM_BUCKETS;
+
+            let minAvgValue = Infinity, maxAvgValue = -Infinity;
+            for (let i = 0; i < NUM_BUCKETS; i++) for (let j = 0; j < NUM_BUCKETS; j++) {
+                if (data[i][j].count > 0) {
+                    const avg = data[i][j].values.reduce((s, v) => s + v, 0) / data[i][j].count;
+                    if (avg < minAvgValue) minAvgValue = avg;
+                    if (avg > maxAvgValue) maxAvgValue = avg;
+                }
+            }
+            
+            const colorScale = d3.scaleSequential(d3.interpolatePlasma).domain([minAvgValue, maxAvgValue]);
+            if (isMain && isFinite(minAvgValue)) drawLegend(colorScale, minAvgValue, maxAvgValue, 'Avg State Value', false);
+
+            ctx.save();
+            ctx.translate(margin.left, margin.top);
+            for (let i = 0; i < NUM_BUCKETS; i++) {
+                for (let j = 0; j < NUM_BUCKETS; j++) {
+                    const bucket = data[i][j];
+                    if (bucket.count > 0) {
+                        const colorValue = bucket.values.reduce((s, v) => s + v, 0) / bucket.count;
+                        ctx.fillStyle = colorScale(colorValue);
+                    } else {
+                        ctx.fillStyle = '#f0f0f0';
+                    }
+                    ctx.fillRect(i * cellWidth, j * cellHeight, cellWidth, cellHeight);
+                }
+            }
+            if (isMain) { // Draw grid lines on main canvas only
+                ctx.strokeStyle = 'rgba(204, 204, 204, 0.5)';
+                ctx.lineWidth = 0.5;
+                for (let i = 0; i <= NUM_BUCKETS; i += 10) {
+                    ctx.beginPath(); ctx.moveTo(i * cellWidth, 0); ctx.lineTo(i * cellWidth, drawHeight); ctx.stroke();
+                    ctx.beginPath(); ctx.moveTo(0, i * cellHeight); ctx.lineTo(drawWidth, i * cellHeight); ctx.stroke();
+                }
+            }
+            ctx.restore();
+        }
+
+        function drawLegend(colorScale, min, max, title, isLog) {
+            const legendCanvas = document.getElementById('legend');
+            const legendCtx = legendCanvas.getContext('2d');
+            legendCtx.clearRect(0, 0, legendCanvas.width, legendCanvas.height);
+
+            const margin = { top: 40, bottom: 50 };
+            const legendHeight = legendCanvas.height - margin.top - margin.bottom;
+            const legendWidth = 20;
+            const legendY = margin.top;
+
+            legendCtx.font = '12px sans-serif';
+            legendCtx.textAlign = 'left';
+            legendCtx.textBaseline = 'top';
+            legendCtx.fillStyle = 'black';
+            legendCtx.fillText(title, 0, legendY - 20);
+
+            for (let i = 0; i < legendHeight; i++) {
+                let val = isLog ? (1 - i / legendHeight) * Math.log(max + 1) : (1 - i / legendHeight) * (max - min) + min;
+                legendCtx.fillStyle = colorScale(val);
+                legendCtx.fillRect(0, legendY + i, legendWidth, 1);
+            }
+
+            legendCtx.fillStyle = 'black';
+            legendCtx.fillText(max.toFixed(isLog ? 0 : 2), legendWidth + 5, legendY);
+            legendCtx.textBaseline = 'bottom';
+            legendCtx.fillText(min.toFixed(isLog ? 0 : 2), legendWidth + 5, legendY + legendHeight);
+        }
+
+        mainCanvas.addEventListener('mousemove', (event) => {
+            const selectedPair = pairSelector.value;
+            if (!selectedPair || !quantizedStatePairs[selectedPair]) return;
+
+            const margin = { top: 40, right: 40, bottom: 50, left: 60 };
+            const drawWidth = mainCanvas.width - margin.left - margin.right;
+            const drawHeight = mainCanvas.height - margin.top - margin.bottom;
+            const rect = mainCanvas.getBoundingClientRect();
+            const x = event.clientX - rect.left - margin.left;
+            const y = event.clientY - rect.top - margin.top;
+
+            if (x < 0 || x >= drawWidth || y < 0 || y >= drawHeight) {
+                tooltip.style.display = 'none';
+                return;
+            }
+
+            const cellWidth = drawWidth / NUM_BUCKETS;
+            const cellHeight = drawHeight / NUM_BUCKETS;
+            const bucketX = Math.floor(x / cellWidth);
+            const bucketY = Math.floor(y / cellHeight);
+            const data = quantizedStatePairs[selectedPair][bucketX][bucketY];
+            
+            if (data && data.count > 0) {
+                const averageValue = data.values.reduce((sum, val) => sum + val, 0) / data.count;
+                tooltip.style.display = 'block';
+                tooltip.style.left = `${event.clientX + 10}px`;
+                tooltip.style.top = `${event.clientY + 10}px`;
+                tooltip.innerHTML = `Count: ${data.count}<br>Avg State Value: ${averageValue.toFixed(4)}`;
+            } else {
+                tooltip.style.display = 'none';
+            }
+        });
+    </script>
+</body>
+</html>
