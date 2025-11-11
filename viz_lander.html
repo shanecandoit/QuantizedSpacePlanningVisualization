@@ -143,7 +143,19 @@
         <!-- Center Column: Plots -->
         <div id="centerColumn" style="flex-grow: 1; max-width: 1200px;">
             <div id="controls" style="text-align: center;">
+                <div id="modeSelector" style="margin-bottom:8px;">
+                    <label><input type="radio" name="viewMode" value="single" checked> Single Episode</label>
+                    <label style="margin-left: 20px;"><input type="radio" name="viewMode" value="compare"> Compare Episodes</label>
+                    <button id="swapAB" title="Swap episodes A/B" style="margin-left:20px;">Swap A↔B</button>
+                </div>
                 <select id="pairSelector"></select>
+                <span id="compareSelectors" style="display:none; margin-left: 12px;">
+                    <label style="margin-left:8px; font-size:13px;">A:</label>
+                    <select id="episodeSelectA" style="margin-left:4px;"></select>
+                    <label style="margin-left:8px; font-size:13px;">B:</label>
+                    <select id="episodeSelectB" style="margin-left:4px;"></select>
+                </span>
+                <label style="margin-left:12px; font-size:13px;"><input type="checkbox" id="perEpisodeScale"> Per-episode scale</label>
             </div>
             <div id="episodeStatus" style="text-align: center; margin-top: 10px; font-weight: bold;"></div>
             <div id="playbackContainer">
@@ -152,7 +164,20 @@
                 <span id="stepCounter">Step: 0 / 0</span>
             </div>
             <div id="visContainer" style="display: flex; justify-content: center; align-items: center; margin-top: 10px;">
-                <canvas id="visualization" width="500" height="500"></canvas>
+                <!-- Single view canvas -->
+                <canvas id="visualization" width="500" height="500" style="display: block;"></canvas>
+
+                <!-- Compare view: two canvases side-by-side (hidden by default) -->
+                <div id="compareVis" style="display: none; gap: 16px; align-items: flex-start;">
+                    <div style="text-align:center;">
+                        <div id="epALabel" style="font-weight:bold; color: rgba(0,200,0,1); margin-bottom:6px;">A: (none)</div>
+                        <canvas id="visualizationA" width="450" height="450" style="border:1px solid rgba(0,200,0,0.6);"></canvas>
+                    </div>
+                    <div style="text-align:center;">
+                        <div id="epBLabel" style="font-weight:bold; color: rgba(0,120,255,1); margin-bottom:6px;">B: (none)</div>
+                        <canvas id="visualizationB" width="450" height="450" style="border:1px solid rgba(0,120,255,0.6);"></canvas>
+                    </div>
+                </div>
             </div>
             <div id="thumbnailGrid"></div>
         </div>
@@ -165,20 +190,37 @@
     
     <div id="tooltip"></div>
 
+    <style>
+        /* Small styles for compare selection badges/buttons */
+        .episode-item .select-btn { margin-left: 6px; padding: 2px 6px; font-size: 11px; }
+        .episode-selected-a { background-color: rgba(0,200,0,0.12); }
+        .episode-selected-b { background-color: rgba(0,120,255,0.12); }
+    </style>
+
     <script>
         const fileInput = document.getElementById('fileInput');
         const pairSelector = document.getElementById('pairSelector');
-        const mainCanvas = document.getElementById('visualization');
-        const mainCtx = mainCanvas.getContext('2d');
+    const mainCanvas = document.getElementById('visualization');
+    const mainCtx = mainCanvas.getContext('2d');
+    const compareVisDiv = document.getElementById('compareVis');
+    const visA = document.getElementById('visualizationA');
+    const visB = document.getElementById('visualizationB');
+    const ctxA = visA.getContext('2d');
+    const ctxB = visB.getContext('2d');
+    const epALabel = document.getElementById('epALabel');
+    const epBLabel = document.getElementById('epBLabel');
         const tooltip = document.getElementById('tooltip');
         const thumbnailGrid = document.getElementById('thumbnailGrid');
         const episodeListDiv = document.getElementById('episodeList');
         const episodeStatusDiv = document.getElementById('episodeStatus');
+    const episodeSelectA = document.getElementById('episodeSelectA');
+    const episodeSelectB = document.getElementById('episodeSelectB');
         const themeToggle = document.getElementById('themeToggle');
         const playbackContainer = document.getElementById('playbackContainer');
         const playPauseBtn = document.getElementById('playPauseBtn');
         const trajectoryScrubber = document.getElementById('trajectoryScrubber');
         const stepCounter = document.getElementById('stepCounter');
+    const perEpisodeScaleCheckbox = document.getElementById('perEpisodeScale');
 
         const NUM_BUCKETS = 100;
         const STATE_DIM = 8;
@@ -187,8 +229,13 @@
             "Angle", "Ang Vel", "Leg 1", "Leg 2"
         ];
 
-        let loadedEpisodes = [];
-        let selectedEpisodeIndex = -1;
+    let loadedEpisodes = [];
+    // single-mode selection
+    let selectedEpisodeIndex = -1;
+    // compare-mode selections
+    let selectedEpisodeAIndex = -1;
+    let selectedEpisodeBIndex = -1;
+    let viewMode = 'single'; // 'single' | 'compare'
         let bounds = Array(STATE_DIM).fill(null).map(() => ({ min: Infinity, max: -Infinity }));
         let quantizedStatePairs = {};
         let carouselInterval = null;
@@ -231,8 +278,20 @@
             stopCarousel();
             mainCanvas.removeEventListener('mouseleave', startCarousel);
 
-            const episode = loadedEpisodes[selectedEpisodeIndex];
-            if (!episode) return;
+            // In compare mode we still use currentStep as a shared clock and advance
+            // until the longest selected episode length.
+            // Determine max steps depending on mode
+            let maxSteps = 0;
+            if (viewMode === 'single') {
+                const episode = loadedEpisodes[selectedEpisodeIndex];
+                if (!episode) return;
+                maxSteps = episode.data.length - 1;
+            } else {
+                const aLen = (selectedEpisodeAIndex !== -1 && loadedEpisodes[selectedEpisodeAIndex]) ? loadedEpisodes[selectedEpisodeAIndex].data.length - 1 : 0;
+                const bLen = (selectedEpisodeBIndex !== -1 && loadedEpisodes[selectedEpisodeBIndex]) ? loadedEpisodes[selectedEpisodeBIndex].data.length - 1 : 0;
+                maxSteps = Math.max(aLen, bLen);
+                if (maxSteps <= 0) return;
+            }
 
             lastFrameTime = performance.now(); // Initialize lastFrameTime when playback starts
 
@@ -240,11 +299,11 @@
                 if (!isPlaying) return;
 
                 if (currentTime - lastFrameTime >= stepInterval) {
-                    if (currentStep >= episode.data.length - 1) {
-                        currentStep = 0; // Loop back to the start
-                    } else {
-                        currentStep++;
-                    }
+                    if (currentStep >= maxSteps) {
+                            currentStep = 0; // Loop back to the start
+                        } else {
+                            currentStep++;
+                        }
                     updateScrubber();
                     drawMainVisualization();
                     updateActiveThumbnail(); // Only update the active thumbnail
@@ -274,14 +333,25 @@
             const pairKey = pairSelector.value;
             const activeThumbnailCanvas = thumbnailGrid.querySelector(`canvas[data-pair-key="${pairKey}"]`);
             if (activeThumbnailCanvas) {
-                drawGridOnCanvas(activeThumbnailCanvas, pairKey, false);
+                const { colorScale } = computeColorScale(pairKey);
+                drawGridOnCanvas(activeThumbnailCanvas, pairKey, false, colorScale);
             }
         }
 
         function updateScrubber() {
             trajectoryScrubber.value = currentStep;
-            const episode = loadedEpisodes[selectedEpisodeIndex];
-            const maxSteps = episode ? episode.data.length - 1 : 0;
+            let maxSteps = 0;
+            if (viewMode === 'single') {
+                const episode = loadedEpisodes[selectedEpisodeIndex];
+                maxSteps = episode ? episode.data.length - 1 : 0;
+            } else {
+                const aLen = (selectedEpisodeAIndex !== -1 && loadedEpisodes[selectedEpisodeAIndex]) ? loadedEpisodes[selectedEpisodeAIndex].data.length - 1 : 0;
+                const bLen = (selectedEpisodeBIndex !== -1 && loadedEpisodes[selectedEpisodeBIndex]) ? loadedEpisodes[selectedEpisodeBIndex].data.length - 1 : 0;
+                maxSteps = Math.max(aLen, bLen);
+            }
+            // Ensure slider range matches available steps
+            trajectoryScrubber.min = 0;
+            trajectoryScrubber.max = Math.max(0, maxSteps);
             stepCounter.textContent = `Step: ${currentStep} / ${maxSteps}`;
         }
 
@@ -308,6 +378,40 @@
             stopCarousel();
             mainCanvas.removeEventListener('mouseleave', startCarousel);
             drawMainVisualization();
+        });
+
+        // Mode selector handling
+        document.getElementsByName('viewMode').forEach(r => r.addEventListener('change', (e) => {
+            viewMode = e.target.value;
+            // If switching to compare mode but not enough episodes, fallback
+            if (viewMode === 'compare' && loadedEpisodes.length < 2) {
+                alert('Load at least two episodes to use Compare mode.');
+                document.querySelector('input[name="viewMode"][value="single"]').checked = true;
+                viewMode = 'single';
+            }
+            // Ensure scrubber max updates and UI refresh
+            if (viewMode === 'single') {
+                currentStep = 0;
+            } else {
+                currentStep = 0;
+            }
+            updateScrubber();
+            drawMainVisualization();
+            drawAllThumbnails();
+            // toggle visibility of the A/B selects
+            document.getElementById('compareSelectors').style.display = (viewMode === 'compare') ? 'inline-block' : 'none';
+        }));
+
+        // Swap A/B button
+        const swapABBtn = document.getElementById('swapAB');
+        swapABBtn.addEventListener('click', () => {
+            const tmp = selectedEpisodeAIndex;
+            selectedEpisodeAIndex = selectedEpisodeBIndex;
+            selectedEpisodeBIndex = tmp;
+            refreshEpisodeListSelectionHighlights();
+            displayEpisodeStatus(null);
+            drawMainVisualization();
+            drawAllThumbnails();
         });
 
         // --- Carousel Logic ---
@@ -364,6 +468,11 @@
                         populateThumbnailGrid();
                     }
                     populateEpisodeList();
+                    // If compare file loaded, set defaults for A/B
+                    if (loadedEpisodes.length >= 2) {
+                        selectedEpisodeAIndex = selectedEpisodeAIndex === -1 ? 0 : selectedEpisodeAIndex;
+                        selectedEpisodeBIndex = selectedEpisodeBIndex === -1 ? 1 : selectedEpisodeBIndex;
+                    }
                     drawMainVisualization();
                     drawAllThumbnails();
                     startCarousel();
@@ -395,7 +504,6 @@
                     quantizedStatePairs[key] = Array(NUM_BUCKETS).fill(null).map(() => Array(NUM_BUCKETS).fill(null).map(() => ({ count: 0, values: [] })));
                 }
             }
-
             for (const step of allSteps) {
                 const quantizedState = getQuantizedState(step.state);
                 for (let i = 0; i < STATE_DIM; i++) {
@@ -410,47 +518,193 @@
                     }
                 }
             }
+
+            // Also compute per-episode quantized maps so compare mode can show per-episode heatmaps
+            loadedEpisodes.forEach(ep => {
+                const epAll = ep.data || [];
+                const epPairs = {};
+                for (let i = 0; i < STATE_DIM; i++) {
+                    for (let j = i + 1; j < STATE_DIM; j++) {
+                        const key = `${i}-${j}`;
+                        epPairs[key] = Array(NUM_BUCKETS).fill(null).map(() => Array(NUM_BUCKETS).fill(null).map(() => ({ count: 0, values: [] })));
+                    }
+                }
+                for (const step of epAll) {
+                    const q = getQuantizedState(step.state);
+                    for (let i = 0; i < STATE_DIM; i++) {
+                        for (let j = i + 1; j < STATE_DIM; j++) {
+                            const key = `${i}-${j}`;
+                            const b1 = q[i];
+                            const b2 = q[j];
+                            if (!isNaN(b1) && !isNaN(b2)) {
+                                epPairs[key][b1][b2].count++;
+                                epPairs[key][b1][b2].values.push(step.value);
+                            }
+                        }
+                    }
+                }
+                ep.quantizedStatePairs = epPairs;
+            });
             return true;
         }
 
         function displayEpisodeStatus(episode) {
+            // For compare mode we show two side-by-side badges; for single mode keep old behavior
             episodeStatusDiv.innerHTML = '';
             const style = getComputedStyle(document.body);
             episodeStatusDiv.style.color = style.getPropertyValue('--text-color');
-
-            if (!episode || !episode.data || episode.data.length === 0) {
-                episodeStatusDiv.textContent = 'No episode data.';
-                playbackContainer.style.display = 'none';
-                return;
-            }
-
-            playbackContainer.style.display = 'flex';
-            const lastStep = episode.data[episode.data.length - 1];
-            let statusText = `Total Score: ${lastStep.total_score ? lastStep.total_score.toFixed(2) : 'N/A'}`;
-
-            if (typeof lastStep.won !== 'undefined') {
-                if (lastStep.won === 1) {
-                    statusText += ' | Result: WIN';
-                    episodeStatusDiv.style.color = style.getPropertyValue('--win-color');
-                } else {
-                    statusText += ' | Result: LOSS';
-                    episodeStatusDiv.style.color = style.getPropertyValue('--loss-color');
+            if (viewMode === 'single') {
+                if (!episode || !episode.data || episode.data.length === 0) {
+                    episodeStatusDiv.textContent = 'No episode data.';
+                    playbackContainer.style.display = 'none';
+                    return;
                 }
+                playbackContainer.style.display = 'flex';
+                const lastStep = episode.data[episode.data.length - 1];
+                let statusText = `Total Score: ${lastStep.total_score ? lastStep.total_score.toFixed(2) : 'N/A'}`;
+                if (typeof lastStep.won !== 'undefined') {
+                    if (lastStep.won === 1) {
+                        statusText += ' | Result: WIN';
+                        episodeStatusDiv.style.color = style.getPropertyValue('--win-color');
+                    } else {
+                        statusText += ' | Result: LOSS';
+                        episodeStatusDiv.style.color = style.getPropertyValue('--loss-color');
+                    }
+                } else {
+                    statusText += ' | Result: N/A (no "won" flag)';
+                }
+                episodeStatusDiv.textContent = statusText;
             } else {
-                statusText += ' | Result: N/A (no "won" flag)';
+                // Compare mode: show summary for A and B (also update canvas labels A/B with score & result)
+                    playbackContainer.style.display = 'flex';
+                    const a = (selectedEpisodeAIndex !== -1) ? loadedEpisodes[selectedEpisodeAIndex] : null;
+                    const b = (selectedEpisodeBIndex !== -1) ? loadedEpisodes[selectedEpisodeBIndex] : null;
+                    const makeHtml = (label, ep) => {
+                        if (!ep || !ep.data || ep.data.length === 0) return `<div style="padding:8px">${label}: No data</div>`;
+                        const last = ep.data[ep.data.length - 1];
+                        const score = last.total_score ? last.total_score.toFixed(2) : 'N/A';
+                        const result = (typeof last.won !== 'undefined') ? (last.won === 1 ? 'WIN' : 'LOSS') : 'N/A';
+                        const steps = ep.data.length;
+                        return `<div style="padding:8px"><strong>${label}</strong><div>Score: ${score}</div><div>Result: ${result}</div><div>Steps: ${steps}</div></div>`;
+                    };
+                    episodeStatusDiv.innerHTML = `<div style="display:flex; gap:20px; justify-content:center">${makeHtml('A', a)}${makeHtml('B', b)}</div>`;
+                    // Also update the per-canvas A/B labels to include score & result for clarity
+                    if (a && a.data && a.data.length > 0) {
+                        const lastA = a.data[a.data.length - 1];
+                        const scoreA = lastA.total_score ? lastA.total_score.toFixed(2) : 'N/A';
+                        const resultA = (typeof lastA.won !== 'undefined') ? (lastA.won === 1 ? 'WIN' : 'LOSS') : 'N/A';
+                        epALabel.innerHTML = `A: ${a.name}<br>Score: ${scoreA} | ${resultA}`;
+                    } else {
+                        epALabel.innerHTML = `A: ${a ? a.name : '(none)'}<br>No data`;
+                    }
+                    if (b && b.data && b.data.length > 0) {
+                        const lastB = b.data[b.data.length - 1];
+                        const scoreB = lastB.total_score ? lastB.total_score.toFixed(2) : 'N/A';
+                        const resultB = (typeof lastB.won !== 'undefined') ? (lastB.won === 1 ? 'WIN' : 'LOSS') : 'N/A';
+                        epBLabel.innerHTML = `B: ${b.name}<br>Score: ${scoreB} | ${resultB}`;
+                    } else {
+                        epBLabel.innerHTML = `B: ${b ? b.name : '(none)'}<br>No data`;
+                    }
             }
-            episodeStatusDiv.textContent = statusText;
         }
 
         function populateEpisodeList() {
             episodeListDiv.innerHTML = '';
-            
             const itemsHtml = loadedEpisodes.map((ep, index) => {
-                return `<div class="episode-item" title="${ep.name}" data-index="${index}">${ep.name}</div>`;
+                return `<div class="episode-item" title="${ep.name}" data-index="${index}">
+                            <span class="episode-name">${ep.name}</span>
+                            <button class="select-btn set-a" data-index="${index}">Set A</button>
+                            <button class="select-btn set-b" data-index="${index}">Set B</button>
+                        </div>`;
             }).join('');
             episodeListDiv.innerHTML = itemsHtml;
 
+            // populate A/B selects
+            function refreshABSelects() {
+                episodeSelectA.innerHTML = '';
+                episodeSelectB.innerHTML = '';
+                // add a placeholder none option so selects don't default to the first episode
+                const noneA = document.createElement('option'); noneA.value = ''; noneA.text = '(none)';
+                const noneB = document.createElement('option'); noneB.value = ''; noneB.text = '(none)';
+                episodeSelectA.add(noneA);
+                episodeSelectB.add(noneB);
+                loadedEpisodes.forEach((ep, idx) => {
+                    const optA = document.createElement('option'); optA.value = String(idx); optA.text = ep.name;
+                    const optB = document.createElement('option'); optB.value = String(idx); optB.text = ep.name;
+                    episodeSelectA.add(optA);
+                    episodeSelectB.add(optB);
+                });
+                // set values or leave as '(none)'
+                episodeSelectA.value = selectedEpisodeAIndex !== -1 ? String(selectedEpisodeAIndex) : '';
+                episodeSelectB.value = selectedEpisodeBIndex !== -1 ? String(selectedEpisodeBIndex) : '';
+            }
+            refreshABSelects();
+
+            episodeSelectA.onchange = () => {
+                const raw = episodeSelectA.value;
+                if (raw === '') { selectedEpisodeAIndex = -1; refreshEpisodeListSelectionHighlights(); drawMainVisualization(); drawAllThumbnails(); displayEpisodeStatus(null); return; }
+                const idx = parseInt(raw, 10);
+                if (idx === selectedEpisodeBIndex) { alert('Episode already selected as B. Choose a different episode for A.'); episodeSelectA.value = selectedEpisodeAIndex === -1 ? '' : String(selectedEpisodeAIndex); return; }
+                selectedEpisodeAIndex = idx;
+                refreshEpisodeListSelectionHighlights();
+                // keep the Set A button behavior consistent
+                const setAbtn = episodeListDiv.querySelector(`.set-a[data-index="${idx}"]`);
+                if (setAbtn) setAbtn.classList.add('active');
+                drawMainVisualization();
+                drawAllThumbnails();
+                displayEpisodeStatus(null);
+            };
+            episodeSelectB.onchange = () => {
+                const raw = episodeSelectB.value;
+                if (raw === '') { selectedEpisodeBIndex = -1; refreshEpisodeListSelectionHighlights(); drawMainVisualization(); drawAllThumbnails(); displayEpisodeStatus(null); return; }
+                const idx = parseInt(raw, 10);
+                if (idx === selectedEpisodeAIndex) { alert('Episode already selected as A. Choose a different episode for B.'); episodeSelectB.value = selectedEpisodeBIndex === -1 ? '' : String(selectedEpisodeBIndex); return; }
+                selectedEpisodeBIndex = idx;
+                refreshEpisodeListSelectionHighlights();
+                const setBbtn = episodeListDiv.querySelector(`.set-b[data-index="${idx}"]`);
+                if (setBbtn) setBbtn.classList.add('active');
+                drawMainVisualization();
+                drawAllThumbnails();
+                displayEpisodeStatus(null);
+            };
+
             episodeListDiv.addEventListener('click', (event) => {
+                const btnA = event.target.closest('.set-a');
+                const btnB = event.target.closest('.set-b');
+                if (btnA) {
+                    const index = parseInt(btnA.dataset.index, 10);
+                    // Prevent selecting same episode for both A and B
+                    if (index === selectedEpisodeBIndex) {
+                        alert('Episode already selected as B. Choose a different episode for A.');
+                        return;
+                    }
+                    selectedEpisodeAIndex = index;
+                    if (typeof episodeSelectA !== 'undefined') episodeSelectA.value = String(index);
+                    // If single mode, also make this the active single selection
+                    if (viewMode === 'single') selectedEpisodeIndex = index;
+                    // update UI highlights
+                    refreshEpisodeListSelectionHighlights();
+                    displayEpisodeStatus(null);
+                    drawMainVisualization();
+                    drawAllThumbnails();
+                    return;
+                }
+                if (btnB) {
+                    const index = parseInt(btnB.dataset.index, 10);
+                    if (index === selectedEpisodeAIndex) {
+                        alert('Episode already selected as A. Choose a different episode for B.');
+                        return;
+                    }
+                    selectedEpisodeBIndex = index;
+                    if (typeof episodeSelectB !== 'undefined') episodeSelectB.value = String(index);
+                    if (viewMode === 'single') selectedEpisodeIndex = index;
+                    refreshEpisodeListSelectionHighlights();
+                    displayEpisodeStatus(null);
+                    drawMainVisualization();
+                    drawAllThumbnails();
+                    return;
+                }
+
                 const item = event.target.closest('.episode-item');
                 if (!item || !item.dataset.index) return;
 
@@ -487,6 +741,21 @@
                     drawMainVisualization();
                     drawAllThumbnails();
                 }
+            }
+        }
+
+        function refreshEpisodeListSelectionHighlights() {
+            document.querySelectorAll('#episodeList .episode-item').forEach(el => {
+                el.classList.remove('episode-selected-a');
+                el.classList.remove('episode-selected-b');
+            });
+            if (selectedEpisodeAIndex !== -1) {
+                const el = episodeListDiv.querySelector(`.episode-item[data-index="${selectedEpisodeAIndex}"]`);
+                if (el) el.classList.add('episode-selected-a');
+            }
+            if (selectedEpisodeBIndex !== -1) {
+                const el = episodeListDiv.querySelector(`.episode-item[data-index="${selectedEpisodeBIndex}"]`);
+                if (el) el.classList.add('episode-selected-b');
             }
         }
 
@@ -529,9 +798,11 @@
         // --- Drawing Logic ---
         function drawAllThumbnails() {
             const thumbnailCanvases = thumbnailGrid.querySelectorAll('canvas');
+            const pairKey = pairSelector.value;
+            const { colorScale } = computeColorScale(pairKey);
             thumbnailCanvases.forEach(canvas => {
                 const pairKey = canvas.dataset.pairKey;
-                drawGridOnCanvas(canvas, pairKey, false);
+                drawGridOnCanvas(canvas, pairKey, false, colorScale);
             });
         }
 
@@ -542,33 +813,71 @@
             if (activeThumbnail) {
                 activeThumbnail.parentElement.classList.add('active');
             }
-            drawGridOnCanvas(mainCanvas, pairKey, true);
+            // Toggle which canvases are visible depending on mode
+            if (viewMode === 'single') {
+                mainCanvas.style.display = 'block';
+                compareVisDiv.style.display = 'none';
+                const { colorScale, minAvgValue, maxAvgValue } = computeColorScale(pairKey);
+                if (isFinite(minAvgValue)) drawLegend(colorScale, minAvgValue, maxAvgValue);
+                drawGridOnCanvas(mainCanvas, pairKey, true, colorScale);
+            } else {
+                mainCanvas.style.display = 'none';
+                compareVisDiv.style.display = 'flex';
+                // update labels
+                epALabel.textContent = `A: ${selectedEpisodeAIndex !== -1 ? loadedEpisodes[selectedEpisodeAIndex].name : '(none)'}`;
+                epBLabel.textContent = `B: ${selectedEpisodeBIndex !== -1 ? loadedEpisodes[selectedEpisodeBIndex].name : '(none)'}`;
+                // Draw a copy of the grid on both canvases so the axes align visually
+                const { colorScale, minAvgValue, maxAvgValue } = computeColorScale(pairKey);
+                if (isFinite(minAvgValue)) drawLegend(colorScale, minAvgValue, maxAvgValue);
+                // If per-episode scale is selected, compute per-episode color scales
+                let colorScaleA = colorScale;
+                let colorScaleB = colorScale;
+                if (perEpisodeScaleCheckbox && perEpisodeScaleCheckbox.checked) {
+                    if (selectedEpisodeAIndex !== -1) {
+                        const ca = computeColorScale(pairKey, loadedEpisodes[selectedEpisodeAIndex].quantizedStatePairs);
+                        colorScaleA = ca.colorScale;
+                    }
+                    if (selectedEpisodeBIndex !== -1) {
+                        const cb = computeColorScale(pairKey, loadedEpisodes[selectedEpisodeBIndex].quantizedStatePairs);
+                        colorScaleB = cb.colorScale;
+                    }
+                }
+                drawGridOnCanvas(visA, pairKey, true, colorScaleA);
+                drawGridOnCanvas(visB, pairKey, true, colorScaleB);
+            }
+            // Update the episode status area to reflect current selection(s)
+            if (viewMode === 'single') displayEpisodeStatus(loadedEpisodes[selectedEpisodeIndex]);
+            else displayEpisodeStatus(null);
             const [dim1, dim2] = pairKey.split('-').map(Number);
             const margin = { top: 40, right: 40, bottom: 50, left: 60 };
             const drawWidth = mainCanvas.width - margin.left - margin.right;
             const drawHeight = mainCanvas.height - margin.top - margin.bottom;
             const style = getComputedStyle(document.body);
-            mainCtx.fillStyle = style.getPropertyValue('--text-color');
-            mainCtx.textAlign = 'center';
-            mainCtx.textBaseline = 'middle';
-            mainCtx.font = '14px sans-serif';
-            mainCtx.fillText(stateNames[dim1], margin.left + drawWidth / 2, mainCanvas.height - 15);
-            mainCtx.save();
-            mainCtx.translate(20, margin.top + drawHeight / 2);
-            mainCtx.rotate(-Math.PI / 2);
-            mainCtx.fillText(stateNames[dim2], 0, 0);
-            mainCtx.restore();
-            mainCtx.font = '11px sans-serif';
-            mainCtx.textAlign = 'center';
-            mainCtx.fillText(bounds[dim1].min.toFixed(2), margin.left, margin.top + drawHeight + 15);
-            mainCtx.fillText(bounds[dim1].max.toFixed(2), margin.left + drawWidth, margin.top + drawHeight + 15);
-            mainCtx.textAlign = 'right';
-            mainCtx.textBaseline = 'middle';
-            mainCtx.fillText(bounds[dim2].min.toFixed(2), margin.left - 10, margin.top + drawHeight);
-            mainCtx.fillText(bounds[dim2].max.toFixed(2), margin.left - 10, margin.top);
+            const drawLabels = (ctx) => {
+                ctx.fillStyle = style.getPropertyValue('--text-color');
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.font = '14px sans-serif';
+                ctx.fillText(stateNames[dim1], margin.left + drawWidth / 2, ctx.canvas.height - 15);
+                ctx.save();
+                ctx.translate(20, margin.top + drawHeight / 2);
+                ctx.rotate(-Math.PI / 2);
+                ctx.fillText(stateNames[dim2], 0, 0);
+                ctx.restore();
+                ctx.font = '11px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText(bounds[dim1].min.toFixed(2), margin.left, margin.top + drawHeight + 15);
+                ctx.fillText(bounds[dim1].max.toFixed(2), margin.left + drawWidth, margin.top + drawHeight + 15);
+                ctx.textAlign = 'right';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(bounds[dim2].min.toFixed(2), margin.left - 10, margin.top + drawHeight);
+                ctx.fillText(bounds[dim2].max.toFixed(2), margin.left - 10, margin.top);
+            };
+            if (viewMode === 'single') drawLabels(mainCtx);
+            else { drawLabels(ctxA); drawLabels(ctxB); }
         }
 
-        function drawGridOnCanvas(canvas, pairKey, isMain) {
+        function drawGridOnCanvas(canvas, pairKey, isMain, colorScaleGlobal) {
             const ctx = canvas.getContext('2d');
             ctx.clearRect(0, 0, canvas.width, canvas.height);
             if (!pairKey || !quantizedStatePairs[pairKey]) return;
@@ -577,7 +886,18 @@
             const emptyCellColor = style.getPropertyValue('--empty-cell-color');
             const gridLineColor = style.getPropertyValue('--grid-line-color');
 
-            const data = quantizedStatePairs[pairKey];
+            // Select which quantized data map to use: per-episode in compare vis, otherwise global
+            let data = quantizedStatePairs[pairKey];
+            let usedDataMap = null;
+            if (viewMode === 'compare') {
+                if (canvas === visA && selectedEpisodeAIndex !== -1 && loadedEpisodes[selectedEpisodeAIndex]) {
+                    usedDataMap = loadedEpisodes[selectedEpisodeAIndex].quantizedStatePairs;
+                    data = usedDataMap[pairKey];
+                } else if (canvas === visB && selectedEpisodeBIndex !== -1 && loadedEpisodes[selectedEpisodeBIndex]) {
+                    usedDataMap = loadedEpisodes[selectedEpisodeBIndex].quantizedStatePairs;
+                    data = usedDataMap[pairKey];
+                }
+            }
             const margin = isMain ? { top: 40, right: 40, bottom: 50, left: 60 } : { top: 0, right: 0, bottom: 0, left: 0 };
             const drawWidth = canvas.width - margin.left - margin.right;
             const drawHeight = canvas.height - margin.top - margin.bottom;
@@ -591,8 +911,8 @@
                     if (avg > maxAvgValue) maxAvgValue = avg;
                 }
             }
-            const colorScale = d3.scaleSequential(d3.interpolatePlasma).domain([minAvgValue, maxAvgValue]);
-            if (isMain && isFinite(minAvgValue)) drawLegend(colorScale, minAvgValue, maxAvgValue);
+            // Use the provided global colorScale so both canvases use the same mapping
+            const colorScale = colorScaleGlobal || d3.scaleSequential(d3.interpolatePlasma).domain([minAvgValue, maxAvgValue]);
             ctx.save();
             ctx.translate(margin.left, margin.top);
             for (let i = 0; i < NUM_BUCKETS; i++) {
@@ -617,11 +937,56 @@
             }
             ctx.restore();
 
-            if (selectedEpisodeIndex !== -1) {
-                const episode = loadedEpisodes[selectedEpisodeIndex];
-                drawMarkers(canvas, pairKey, episode.data);
-                drawTrajectory(canvas, pairKey, episode.data);
+            // Draw markers/trajectories depending on mode
+            if (viewMode === 'single') {
+                if (selectedEpisodeIndex !== -1) {
+                    const episode = loadedEpisodes[selectedEpisodeIndex];
+                    drawMarkers(canvas, pairKey, episode.data, { color: style.getPropertyValue('--marker-stroke-color') });
+                    drawTrajectory(canvas, pairKey, episode.data, { color: 'rgba(255, 0, 0, 0.9)' });
+                }
+            } else {
+                // Compare mode: draw only the episode associated with this canvas
+                if (canvas === visA) {
+                    if (selectedEpisodeAIndex !== -1 && loadedEpisodes[selectedEpisodeAIndex]) {
+                        const epA = loadedEpisodes[selectedEpisodeAIndex];
+                        drawMarkers(canvas, pairKey, epA.data, { color: 'rgba(0,200,0,1)', label: 'A' });
+                        drawTrajectory(canvas, pairKey, epA.data, { color: 'rgba(0,200,0,0.9)' });
+                    }
+                } else if (canvas === visB) {
+                    if (selectedEpisodeBIndex !== -1 && loadedEpisodes[selectedEpisodeBIndex]) {
+                        const epB = loadedEpisodes[selectedEpisodeBIndex];
+                        drawMarkers(canvas, pairKey, epB.data, { color: 'rgba(0,120,255,1)', label: 'B' });
+                        drawTrajectory(canvas, pairKey, epB.data, { color: 'rgba(0,120,255,0.9)' });
+                    }
+                } else {
+                    // fallback: draw both if unknown canvas
+                    if (selectedEpisodeAIndex !== -1 && loadedEpisodes[selectedEpisodeAIndex]) {
+                        const epA = loadedEpisodes[selectedEpisodeAIndex];
+                        drawMarkers(canvas, pairKey, epA.data, { color: 'rgba(0,200,0,1)', label: 'A' });
+                        drawTrajectory(canvas, pairKey, epA.data, { color: 'rgba(0,200,0,0.9)' });
+                    }
+                    if (selectedEpisodeBIndex !== -1 && loadedEpisodes[selectedEpisodeBIndex]) {
+                        const epB = loadedEpisodes[selectedEpisodeBIndex];
+                        drawMarkers(canvas, pairKey, epB.data, { color: 'rgba(0,120,255,1)', label: 'B' });
+                        drawTrajectory(canvas, pairKey, epB.data, { color: 'rgba(0,120,255,0.9)' });
+                    }
+                }
             }
+        }
+
+        function computeColorScale(pairKey, dataMap) {
+            // dataMap: optional, use provided quantized map (per-episode) otherwise use global quantizedStatePairs
+            const data = dataMap ? dataMap[pairKey] : quantizedStatePairs[pairKey];
+            let minAvgValue = Infinity, maxAvgValue = -Infinity;
+            for (let i = 0; i < NUM_BUCKETS; i++) for (let j = 0; j < NUM_BUCKETS; j++) {
+                if (data[i][j].count > 0) {
+                    const avg = data[i][j].values.reduce((s, v) => s + v, 0) / data[i][j].count;
+                    if (avg < minAvgValue) minAvgValue = avg;
+                    if (avg > maxAvgValue) maxAvgValue = avg;
+                }
+            }
+            const colorScale = d3.scaleSequential(d3.interpolatePlasma).domain([minAvgValue, maxAvgValue]);
+            return { colorScale, minAvgValue, maxAvgValue };
         }
 
         function drawLegend(colorScale, min, max) {
@@ -652,7 +1017,7 @@
             legendCtx.fillText(min.toFixed(2), legendWidth + 5, legendY + legendHeight);
         }
 
-        function drawMarkers(canvas, pairKey, episodeData) {
+        function drawMarkers(canvas, pairKey, episodeData, options = {}) {
             if (!episodeData || episodeData.length === 0) return;
             const ctx = canvas.getContext('2d');
             const startState = episodeData[0].state;
@@ -669,11 +1034,12 @@
             const cellHeight = drawHeight / NUM_BUCKETS;
 
             const style = getComputedStyle(document.body);
-            
+            const stroke = options.color || style.getPropertyValue('--marker-stroke-color');
+            const fill = style.getPropertyValue('--marker-fill-color');
             ctx.save();
             ctx.translate(margin.left, margin.top);
-            ctx.fillStyle = style.getPropertyValue('--marker-fill-color');
-            ctx.strokeStyle = style.getPropertyValue('--marker-stroke-color');
+            ctx.fillStyle = fill;
+            ctx.strokeStyle = stroke;
             ctx.lineWidth = 2;
             ctx.font = isMain ? 'bold 16px sans-serif' : 'bold 12px sans-serif';
             ctx.textAlign = 'center';
@@ -694,8 +1060,8 @@
             ctx.restore();
         }
 
-        function drawTrajectory(canvas, pairKey, episodeData) {
-            if (!episodeData || episodeData.length === 0 || currentStep === 0) return;
+        function drawTrajectory(canvas, pairKey, episodeData, options = {}) {
+            if (!episodeData || episodeData.length === 0) return;
             const ctx = canvas.getContext('2d');
             const [dim1, dim2] = pairKey.split('-').map(Number);
 
@@ -708,11 +1074,12 @@
 
             ctx.save();
             ctx.translate(margin.left, margin.top);
-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
+            ctx.strokeStyle = options.color || 'rgba(255, 255, 255, 0.7)';
             ctx.lineWidth = isMain ? 2 : 1;
             ctx.beginPath();
 
-            for (let i = 0; i <= currentStep; i++) {
+            const maxIndex = Math.min(currentStep, episodeData.length - 1);
+            for (let i = 0; i <= maxIndex; i++) {
                 const qState = getQuantizedState(episodeData[i].state);
                 const x = (qState[dim1] + 0.5) * cellWidth;
                 const y = (qState[dim2] + 0.5) * cellHeight;
@@ -724,14 +1091,16 @@
             }
             ctx.stroke();
 
-            // Draw current step marker
-            const qCurrent = getQuantizedState(episodeData[currentStep].state);
-            const currentX = (qCurrent[dim1] + 0.5) * cellWidth;
-            const currentY = (qCurrent[dim2] + 0.5) * cellHeight;
-            ctx.fillStyle = 'red';
-            ctx.beginPath();
-            ctx.arc(currentX, currentY, isMain ? 5 : 3, 0, 2 * Math.PI);
-            ctx.fill();
+            // Draw current step marker (if within this episode's length)
+            if (currentStep < episodeData.length) {
+                const qCurrent = getQuantizedState(episodeData[Math.min(currentStep, episodeData.length - 1)].state);
+                const currentX = (qCurrent[dim1] + 0.5) * cellWidth;
+                const currentY = (qCurrent[dim2] + 0.5) * cellHeight;
+                ctx.fillStyle = options.color ? options.color : 'red';
+                ctx.beginPath();
+                ctx.arc(currentX, currentY, isMain ? 5 : 3, 0, 2 * Math.PI);
+                ctx.fill();
+            }
 
             ctx.restore();
         }
@@ -744,13 +1113,13 @@
             });
         }
 
-        mainCanvas.addEventListener('mousemove', (event) => {
+        function handleCanvasMousemove(event, canvasElem) {
             const selectedPair = pairSelector.value;
             if (!selectedPair || !quantizedStatePairs[selectedPair]) return;
             const margin = { top: 40, right: 40, bottom: 50, left: 60 };
-            const drawWidth = mainCanvas.width - margin.left - margin.right;
-            const drawHeight = mainCanvas.height - margin.top - margin.bottom;
-            const rect = mainCanvas.getBoundingClientRect();
+            const drawWidth = canvasElem.width - margin.left - margin.right;
+            const drawHeight = canvasElem.height - margin.top - margin.bottom;
+            const rect = canvasElem.getBoundingClientRect();
             const x = event.clientX - rect.left - margin.left;
             const y = event.clientY - rect.top - margin.top;
             if (x < 0 || x >= drawWidth || y < 0 || y >= drawHeight) {
@@ -771,7 +1140,11 @@
             } else {
                 tooltip.style.display = 'none';
             }
-        });
+        }
+
+        mainCanvas.addEventListener('mousemove', (evt) => handleCanvasMousemove(evt, mainCanvas));
+        visA.addEventListener('mousemove', (evt) => handleCanvasMousemove(evt, visA));
+        visB.addEventListener('mousemove', (evt) => handleCanvasMousemove(evt, visB));
     </script>
 </body>
 </html>
